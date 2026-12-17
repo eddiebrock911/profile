@@ -349,7 +349,7 @@
             status: 'live',
             tags: ['abhishek', 'portfolio', 'client', 'dark theme', 'particle'],
             desc: 'Sleek dark-themed developer portfolio — particle effects, 3D card tilt, custom cursor aur terminal-style about section.',
-            demo: 'https://abhishekkit.onrender.com/',
+            demo: 'https://eddiebrock911.github.io/Abhishek-profile/',
             code: 'https://github.com/eddiebrock911/Abhishek-profile',
             stack: ['JavaScript', 'CSS3', 'HTML5', 'Animations']
           },
