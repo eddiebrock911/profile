@@ -14,10 +14,11 @@
    • Living neural mesh: particles are connected by energy lines whose
      pulses travel along them — and the lines follow the exact same GPU
      drift, so they never detach from the particles
-   • Rebuilt AI core: simplex-noise plasma core (vertex-displaced),
-     fresnel aura, reactive halo sprite, energy wireframe shell with
-     flowing light, two gyroscopic energy rings + orbiting data nodes
    • Multi-layer starfield + procedural FBM nebula backdrop
+   • 3D WAVE FIELD: layered, glowing sine-wave ribbons flowing through real
+     3D depth (floor + mirrored ceiling), swooping up at the screen edges,
+     with energy pulses, sparkle dots on the crests, mouse swell and a
+     click ripple that travels through the waves
    • Frame-rate independent motion (delta-time + exponential damping) —
      identical speed on 60 / 120 / 144 Hz displays
    • Adaptive quality manager (auto steps bloom / pixel-ratio / counts up
@@ -70,9 +71,9 @@
        Quality tiers — index 0 = low, 2 = high
        ------------------------------------------------------------------ */
     const TIERS = [
-      { bloom: false, prCap: 1.0,  particles: 0.40, stars: 0.50, lines: 0.45, oct: 2 },
-      { bloom: true,  prCap: 1.35, particles: 0.65, stars: 0.75, lines: 0.70, oct: 3 },
-      { bloom: true,  prCap: 2.0,  particles: 1.00, stars: 1.00, lines: 1.00, oct: 4 }
+      { bloom: false, prCap: 1.0,  particles: 0.40, stars: 0.50, lines: 0.45, waves: 0.50, oct: 2 },
+      { bloom: true,  prCap: 1.35, particles: 0.65, stars: 0.75, lines: 0.70, waves: 0.75, oct: 3 },
+      { bloom: true,  prCap: 2.0,  particles: 1.00, stars: 1.00, lines: 1.00, waves: 1.00, oct: 4 }
     ];
     let tier = isMobile ? 1 : 2;
     const MAX_TIER = 2;
@@ -325,28 +326,6 @@
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), compositeMat);
     quad.frustumCulled = false;
     quadScene.add(quad);
-
-    /* ==========================================================================
-       Procedural textures
-       ========================================================================== */
-    function makeGlowTexture() {
-      const s = 256;
-      const cv = document.createElement('canvas');
-      cv.width = cv.height = s;
-      const ctx = cv.getContext('2d');
-      const g = ctx.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
-      g.addColorStop(0.00, 'rgba(255,255,255,1)');
-      g.addColorStop(0.12, 'rgba(190,250,255,0.85)');
-      g.addColorStop(0.30, 'rgba(0,243,255,0.38)');
-      g.addColorStop(0.60, 'rgba(188,19,254,0.10)');
-      g.addColorStop(1.00, 'rgba(0,0,0,0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, s, s);
-      const tex = new THREE.CanvasTexture(cv);
-      tex.needsUpdate = true;
-      return tex;
-    }
-    const glowTex = makeGlowTexture();
 
     /* ==========================================================================
        Nebula backdrop (procedural FBM gradient)
@@ -656,311 +635,249 @@
     scene.add(networkGroup);
 
     /* ==========================================================================
-       The AI Core — plasma heart + aura + halo + wire shell + rings + nodes
+       3D WAVE FIELD — glowing sine-wave ribbons in real 3D depth
+       --------------------------------------------------------------------------
+       A grid of WAVE_ROWS parallel lines (stretched into the screen) whose
+       height is a sum of travelling sine waves, computed entirely on the GPU.
+       Rows are laid out as a trapezoid so they always span the full viewport
+       at every depth. The edges swoop upward (like the 2D hero waves) and a
+       mirrored copy hangs from the ceiling for depth.
        ========================================================================== */
-    const coreGroup = new THREE.Group();
+    const WAVE_ROWS = isMobile ? 22 : 36;
+    const WAVE_COLS = isMobile ? 150 : 240;
+    const WAVE_Z_NEAR = 22;
+    const WAVE_Z_FAR = -130;
+    const WAVE_HALF_W_K = 0.6371 * 2.8;   // tan(fov/2) * aspect margin (matches shader)
+    const DOT_STEP = 3;                   // every 3rd vertex gets a sparkle dot
+    const DOT_ROW_STEP = 2;               // every 2nd row
 
-    // --- Plasma core (vertex-displaced simplex noise, emissive) --------------
-    const plasmaMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uTime:      { value: 0 },
-        uFlash:     { value: 0 },
-        uIntensity: { value: 1.15 }
-      },
-      vertexShader: `
-        uniform float uTime;
-        varying float vNoise;
-        varying vec3  vNormal;
-        varying vec3  vView;
-        ${NOISE_GLSL}
-        void main(){
-          float n  = snoise(normal * 1.7 + vec3(0.0, uTime * 0.25, uTime * 0.18));
-          float n2 = snoise(normal * 4.5 - vec3(uTime * 0.42, 0.0, 0.0));
-          float d = n * 0.75 + n2 * 0.30;
-          vNoise = d;
-          vNormal = normalize(normalMatrix * normal);
-          vec4 mv = modelViewMatrix * vec4(position + normal * d * 1.15, 1.0);
-          vView = -mv.xyz;
-          gl_Position = projectionMatrix * mv;
-        }
-      `,
-      fragmentShader: `
-        uniform float uTime;
-        uniform float uFlash;
-        uniform float uIntensity;
-        varying float vNoise;
-        varying vec3  vNormal;
-        varying vec3  vView;
-        void main(){
-          vec3 N = normalize(vNormal);
-          vec3 V = normalize(vView);
-          float fres = pow(1.0 - max(dot(N, V), 0.0), 2.1);
-          float m = vNoise * 0.5 + 0.5;
+    // Shared uniform objects (updated once per frame, used by every wave material)
+    const WU = {
+      uTime:        { value: 0 },
+      uMouseXN:     { value: 0 },
+      uPixelRatio:  { value: renderer.getPixelRatio() },
+      uMouse:       partMat.uniforms.uMouse,
+      uMouseOn:     partMat.uniforms.uMouseOn,
+      uPulseTime:   partMat.uniforms.uPulseTime,
+      uPulseCenter: partMat.uniforms.uPulseCenter,
+      uColorA:      { value: new THREE.Color(PALETTE.cyan) },
+      uColorB:      { value: new THREE.Color(PALETTE.purple) }
+    };
 
-          vec3 deep = vec3(0.16, 0.0, 0.09);
-          vec3 mid  = vec3(1.0, 0.0, 0.24);
-          vec3 hot  = vec3(0.45, 1.0, 1.0);
+    const WAVE_GLSL = `
+      uniform float uTime;
+      uniform float uAmp;
+      uniform float uSwoop;
+      uniform float uMouseXN;
+      uniform vec3  uMouse;
+      uniform float uMouseOn;
+      uniform float uPulseTime;
+      uniform vec3  uPulseCenter;
+      attribute float aU;
+      attribute float aRow;
+      varying float vU;
+      varying float vRow;
+      varying float vH;
+      varying float vRing;
 
-          vec3 col = mix(deep, mid, smoothstep(0.08, 0.78, m));
-          col += hot * pow(max(m - 0.52, 0.0) / 0.48, 2.0) * 0.95;   // cyan energy cracks
-          col += mid * fres * 0.9;
-          col += vec3(1.0, 0.92, 0.96) * uFlash;
-          // slow inner shimmer
-          col *= 1.0 + 0.12 * sin(uTime * 2.1);
-          gl_FragColor = vec4(col * uIntensity, 1.0);
-        }
-      `
-    });
-    const plasma = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(7, isMobile ? 3 : 4),
-      plasmaMat
-    );
-    coreGroup.add(plasma);
+      float waveHeight(vec2 p, float t){
+        float h = sin(p.x * 0.050 + t * 0.85 + p.y * 0.020);
+        h += sin(p.x * 0.095 - t * 0.60 + p.y * 0.055) * 0.50;
+        h += sin(p.y * 0.085 + t * 0.70 + p.x * 0.015) * 0.40;
+        h += cos(p.x * 0.021 + p.y * 0.033 + t * 0.32) * 0.90;
+        return h;
+      }
 
-    // --- Fresnel aura hugging the core ---------------------------------------
-    const auraMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uColorA: { value: new THREE.Color(PALETTE.cyan) },
-        uColorB: { value: new THREE.Color(PALETTE.pink) },
-        uOpacity: { value: 0.9 }
-      },
-      vertexShader: `
-        varying vec3 vNormal;
-        varying vec3 vView;
-        void main(){
-          vNormal = normalize(normalMatrix * normal);
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          vView = -mv.xyz;
-          gl_Position = projectionMatrix * mv;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uColorA;
-        uniform vec3 uColorB;
-        uniform float uOpacity;
-        varying vec3 vNormal;
-        varying vec3 vView;
-        void main(){
-          float fres = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 2.6);
-          vec3 col = mix(uColorA, uColorB, 0.35) * fres * 1.7;
-          gl_FragColor = vec4(col, fres * uOpacity);
-        }
-      `,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.FrontSide
-    });
-    const aura = new THREE.Mesh(new THREE.SphereGeometry(9.3, 48, 48), auraMat);
-    coreGroup.add(aura);
+      vec3 waveVertex(vec3 base){
+        float t = uTime;
+        float amp = uAmp * (1.0 + aRow * 0.9);   // keep far rows visibly alive
+        float h = waveHeight(base.xz, t);
 
-    // --- Big soft halo sprite --------------------------------------------------
-    const haloMat = new THREE.SpriteMaterial({
-      map: glowTex,
-      color: 0x88e8ff,
-      transparent: true,
-      opacity: 0.5,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending
-    });
-    const halo = new THREE.Sprite(haloMat);
-    halo.scale.set(52, 52, 1);
-    coreGroup.add(halo);
+        // Mouse swell: a travelling bump that follows the pointer along X
+        float halfW = (50.0 - base.z) * ${WAVE_HALF_W_K.toFixed(4)};
+        float xn = base.x / halfW;
+        float dxm = (xn - uMouseXN) / 0.13;
+        float swell = uMouseOn * exp(-dxm * dxm);
+        h = h * (1.0 + swell * 0.9) + swell * 1.6 * sin(t * 3.2 - aRow * 9.0);
 
-    // --- Energy wireframe shell -----------------------------------------------
-    const shellGeoW = new THREE.WireframeGeometry(new THREE.IcosahedronGeometry(12.5, 1));
+        // Click shockwave: ring expanding through the wave field
+        float pt = t - uPulseTime;
+        float act = step(0.0, pt) * step(pt, 2.8);
+        float dist = length(vec2(base.x - uPulseCenter.x, base.z + 20.0));
+        float q = (dist - pt * 70.0) / 12.0;
+        float ring = exp(-q * q) * (1.0 - pt / 2.8) * act;
+        h += ring * 2.4;
+
+        // Upward swoop at the left / right edges
+        float e = abs(aU * 2.0 - 1.0);
+        float swoop = pow(e, 2.6) * uSwoop * (1.0 + aRow * 0.6);
+
+        vH = h * 0.3;
+        vU = aU;
+        vRow = aRow;
+        vRing = ring;
+        return vec3(base.x, h * amp + swoop, base.z);
+      }
+    `;
+
+    // ---- Build the grids (rows ordered near → far so tiers can drop far rows) ----
+    const wLinePos = new Float32Array(WAVE_ROWS * WAVE_COLS * 3);
+    const wLineU   = new Float32Array(WAVE_ROWS * WAVE_COLS);
+    const wLineRow = new Float32Array(WAVE_ROWS * WAVE_COLS);
+    const wIdx = new Uint16Array(WAVE_ROWS * (WAVE_COLS - 1) * 2);
+    const dotPos = [], dotU = [], dotRow = [], dotRand = [];
+    let dotRowsCount = 0;
+    let dotsPerRow = 0;
     {
-      const cnt = shellGeoW.attributes.position.count;
-      const rnd = new Float32Array(cnt);
-      for (let i = 0; i < cnt; i++) rnd[i] = Math.random();
-      shellGeoW.setAttribute('aRand', new THREE.BufferAttribute(rnd, 1));
+      let ii = 0;
+      for (let r = 0; r < WAVE_ROWS; r++) {
+        const rowT = r / (WAVE_ROWS - 1);
+        const z = WAVE_Z_NEAR + (WAVE_Z_FAR - WAVE_Z_NEAR) * rowT;
+        const halfW = (50 - z) * WAVE_HALF_W_K;
+        const isDotRow = (r % DOT_ROW_STEP === 0);
+        let rowDots = 0;
+        for (let c = 0; c < WAVE_COLS; c++) {
+          const u = c / (WAVE_COLS - 1);
+          const x = (u * 2 - 1) * halfW;
+          const v = r * WAVE_COLS + c;
+          wLinePos[v * 3] = x; wLinePos[v * 3 + 1] = 0; wLinePos[v * 3 + 2] = z;
+          wLineU[v] = u;
+          wLineRow[v] = rowT;
+          if (c < WAVE_COLS - 1) { wIdx[ii++] = v; wIdx[ii++] = v + 1; }
+          if (isDotRow && c % DOT_STEP === 0) {
+            dotPos.push(x, 0, z); dotU.push(u); dotRow.push(rowT); dotRand.push(Math.random());
+            rowDots++;
+          }
+        }
+        if (isDotRow) { dotRowsCount++; dotsPerRow = rowDots; }
+      }
     }
-    const shellMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uTime:    { value: 0 },
-        uOpacity: { value: 1.0 },
-        uColorA:  { value: new THREE.Color(PALETTE.cyan) },
-        uColorB:  { value: new THREE.Color(PALETTE.pink) }
-      },
-      vertexShader: `
-        attribute float aRand;
-        varying float vRand;
-        varying float vY;
-        void main(){
-          vRand = aRand;
-          vY = normalize(position).y;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform float uTime;
-        uniform float uOpacity;
-        uniform vec3 uColorA;
-        uniform vec3 uColorB;
-        varying float vRand;
-        varying float vY;
-        void main(){
-          float flow = pow(0.5 + 0.5 * sin(uTime * 1.6 + vRand * 12.566), 4.0);
-          float band = 0.5 + 0.5 * sin(vY * 2.4 + uTime * 0.7);
-          vec3 col = mix(uColorA, uColorB, vY * 0.5 + 0.5);
-          float a = (0.10 + flow * 0.80) * (0.55 + 0.45 * band) * uOpacity;
-          gl_FragColor = vec4(col * (0.55 + flow * 1.4), a);
-        }
-      `,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending
-    });
-    const shell = new THREE.LineSegments(shellGeoW, shellMat);
-    coreGroup.add(shell);
+    const waveLineGeo = new THREE.BufferGeometry();
+    waveLineGeo.setAttribute('position', new THREE.BufferAttribute(wLinePos, 3));
+    waveLineGeo.setAttribute('aU', new THREE.BufferAttribute(wLineU, 1));
+    waveLineGeo.setAttribute('aRow', new THREE.BufferAttribute(wLineRow, 1));
+    waveLineGeo.setIndex(new THREE.BufferAttribute(wIdx, 1));
 
-    // --- Gyroscopic energy rings ----------------------------------------------
-    function makeRing(radius, tube, packets, speed, colorMixA) {
-      const geo = new THREE.TorusGeometry(radius, tube, 6, 180);
-      const mat = new THREE.ShaderMaterial({
-        uniforms: {
-          uTime:    { value: 0 },
-          uSpeed:   { value: speed },
-          uPackets: { value: packets },
-          uOpacity: { value: 1.0 },
-          uColorA:  { value: new THREE.Color(PALETTE.cyan) },
-          uColorB:  { value: new THREE.Color(colorMixA) }
-        },
+    const waveDotGeo = new THREE.BufferGeometry();
+    waveDotGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(dotPos), 3));
+    waveDotGeo.setAttribute('aU', new THREE.BufferAttribute(new Float32Array(dotU), 1));
+    waveDotGeo.setAttribute('aRow', new THREE.BufferAttribute(new Float32Array(dotRow), 1));
+    waveDotGeo.setAttribute('aRand', new THREE.BufferAttribute(new Float32Array(dotRand), 1));
+
+    // ---- Materials ----------------------------------------------------------
+    function makeWaveLineMat(opacity) {
+      return new THREE.ShaderMaterial({
+        uniforms: Object.assign({}, WU, {
+          uAmp:     { value: 2.4 },
+          uSwoop:   { value: 15.0 },
+          uOpacity: { value: opacity }
+        }),
         vertexShader: `
-          varying vec2 vUv;
+          ${WAVE_GLSL}
           void main(){
-            vUv = uv;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            vec3 p = waveVertex(position);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
           }
         `,
         fragmentShader: `
           uniform float uTime;
-          uniform float uSpeed;
-          uniform float uPackets;
           uniform float uOpacity;
           uniform vec3 uColorA;
           uniform vec3 uColorB;
-          varying vec2 vUv;
+          varying float vU;
+          varying float vRow;
+          varying float vH;
+          varying float vRing;
           void main(){
-            float f = fract(vUv.x * uPackets - uTime * uSpeed);
-            float packet = pow(f, 8.0) * 2.4;
-            float base = 0.16;
-            vec3 col = mix(uColorA, uColorB, 0.5 + 0.5 * sin(vUv.x * 12.566 + uTime * 0.3));
-            col += vec3(0.7, 1.0, 1.0) * packet * 0.4;
-            gl_FragColor = vec4(col * (base + packet), (base + packet) * uOpacity);
+            float crest = smoothstep(-0.3, 0.9, vH);
+            // energy pulse running along each ribbon
+            float pulse = pow(0.5 + 0.5 * sin(vU * 18.0 - uTime * 1.6 + vRow * 6.0), 10.0);
+            vec3 col = mix(uColorA, uColorB, clamp(vU * 0.9 + vH * 0.15, 0.0, 1.0));
+            float depthFade = mix(1.0, 0.28, vRow);
+            float edge = smoothstep(0.0, 0.06, vU) * smoothstep(1.0, 0.94, vU);
+            float a = (0.10 + crest * 0.34 + pulse * 0.50 + vRing * 0.60) * depthFade * edge * uOpacity;
+            gl_FragColor = vec4(col * (0.60 + crest * 0.90 + pulse * 1.60 + vRing), a);
           }
         `,
         transparent: true,
         depthWrite: false,
         blending: THREE.AdditiveBlending
       });
-      return new THREE.Mesh(geo, mat);
     }
-    const ring1 = makeRing(17, 0.10, 3, 0.24, PALETTE.pink);
-    const ring2 = makeRing(20.5, 0.07, 2, -0.17, PALETTE.purple);
-    const ring1Pivot = new THREE.Group();
-    const ring2Pivot = new THREE.Group();
-    ring1Pivot.rotation.set(1.15, 0.0, 0.25);
-    ring2Pivot.rotation.set(-0.95, 0.4, -0.2);
-    ring1Pivot.add(ring1);
-    ring2Pivot.add(ring2);
-    coreGroup.add(ring1Pivot, ring2Pivot);
+    function makeWaveDotMat(opacity) {
+      return new THREE.ShaderMaterial({
+        uniforms: Object.assign({}, WU, {
+          uAmp:     { value: 2.4 },
+          uSwoop:   { value: 15.0 },
+          uOpacity: { value: opacity },
+          uSize:    { value: 3.2 }
+        }),
+        vertexShader: `
+          ${WAVE_GLSL}
+          attribute float aRand;
+          uniform float uSize;
+          uniform float uPixelRatio;
+          varying float vTw;
+          void main(){
+            vec3 p = waveVertex(position);
+            vTw = 0.6 + 0.4 * sin(uTime * (1.2 + aRand * 2.0) + aRand * 40.0);
+            vec4 mv = modelViewMatrix * vec4(p, 1.0);
+            float boost = 1.0 + max(vH, 0.0) * 0.8 + vRing * 1.2;
+            gl_PointSize = uSize * (0.6 + aRand * 0.9) * vTw * boost * uPixelRatio * (150.0 / -mv.z);
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: `
+          uniform float uOpacity;
+          uniform vec3 uColorA;
+          uniform vec3 uColorB;
+          varying float vU;
+          varying float vRow;
+          varying float vH;
+          varying float vRing;
+          varying float vTw;
+          void main(){
+            float d = length(gl_PointCoord - 0.5);
+            if (d > 0.5) discard;
+            float glow = smoothstep(0.5, 0.0, d);
+            glow *= glow;
+            float core = smoothstep(0.16, 0.0, d);
+            vec3 col = mix(uColorA, uColorB, clamp(vU, 0.0, 1.0));
+            float depthFade = mix(1.0, 0.35, vRow);
+            float edge = smoothstep(0.0, 0.08, vU) * smoothstep(1.0, 0.92, vU);
+            float k = (0.5 + max(vH, 0.0) * 1.2 + vRing * 1.5) * depthFade * edge * uOpacity;
+            gl_FragColor = vec4((col * glow * 1.4 + vec3(0.9, 1.0, 1.0) * core * 0.7) * k, glow * k);
+          }
+        `,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+    }
 
-    // --- Orbiting data nodes ---------------------------------------------------
-    const NODE_COUNT = isMobile ? 26 : 44;
-    const nodeGeo = new THREE.BufferGeometry();
-    {
-      const uArr = new Float32Array(NODE_COUNT * 3);
-      const vArr = new Float32Array(NODE_COUNT * 3);
-      const radArr = new Float32Array(NODE_COUNT);
-      const spdArr = new Float32Array(NODE_COUNT);
-      const phArr = new Float32Array(NODE_COUNT);
-      const mixArr = new Float32Array(NODE_COUNT);
-      const szArr = new Float32Array(NODE_COUNT);
-      for (let i = 0; i < NODE_COUNT; i++) {
-        // Random orbit plane basis (orthonormal u, v)
-        const ax = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
-        const tmp = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
-        const u = new THREE.Vector3().crossVectors(ax, tmp).normalize();
-        const v = new THREE.Vector3().crossVectors(ax, u).normalize();
-        uArr[i*3] = u.x; uArr[i*3+1] = u.y; uArr[i*3+2] = u.z;
-        vArr[i*3] = v.x; vArr[i*3+1] = v.y; vArr[i*3+2] = v.z;
-        radArr[i] = 14 + Math.random() * 11;
-        spdArr[i] = (0.22 + Math.random() * 0.55) * (Math.random() < 0.5 ? -1 : 1);
-        phArr[i] = Math.random() * Math.PI * 2;
-        mixArr[i] = Math.random();
-        szArr[i] = 2.0 + Math.random() * 2.4;
-      }
-      nodeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NODE_COUNT * 3), 3));
-      nodeGeo.setAttribute('aU', new THREE.BufferAttribute(uArr, 3));
-      nodeGeo.setAttribute('aV', new THREE.BufferAttribute(vArr, 3));
-      nodeGeo.setAttribute('aRadius', new THREE.BufferAttribute(radArr, 1));
-      nodeGeo.setAttribute('aSpeed', new THREE.BufferAttribute(spdArr, 1));
-      nodeGeo.setAttribute('aPhase', new THREE.BufferAttribute(phArr, 1));
-      nodeGeo.setAttribute('aMix', new THREE.BufferAttribute(mixArr, 1));
-      nodeGeo.setAttribute('aSize', new THREE.BufferAttribute(szArr, 1));
-    }
-    const nodeMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uTime:       { value: 0 },
-        uPixelRatio: { value: renderer.getPixelRatio() },
-        uColorA:     { value: new THREE.Color(PALETTE.cyan) },
-        uColorB:     { value: new THREE.Color(PALETTE.pink) },
-        uColorC:     { value: new THREE.Color(PALETTE.purple) }
-      },
-      vertexShader: `
-        attribute vec3 aU;
-        attribute vec3 aV;
-        attribute float aRadius;
-        attribute float aSpeed;
-        attribute float aPhase;
-        attribute float aMix;
-        attribute float aSize;
-        uniform float uTime;
-        uniform float uPixelRatio;
-        uniform vec3 uColorA;
-        uniform vec3 uColorB;
-        uniform vec3 uColorC;
-        varying vec3 vColor;
-        void main(){
-          float ang = uTime * aSpeed + aPhase;
-          vec3 p = aU * (cos(ang) * aRadius) + aV * (sin(ang) * aRadius);
-          vec3 col = mix(uColorA, uColorB, smoothstep(0.2, 0.8, aMix));
-          col = mix(col, uColorC, smoothstep(0.82, 1.0, aMix));
-          vColor = col;
-          vec4 mv = modelViewMatrix * vec4(p, 1.0);
-          float s = aSize * (0.85 + 0.15 * sin(uTime * 3.0 + aPhase));
-          gl_PointSize = s * uPixelRatio * (160.0 / -mv.z);
-          gl_Position = projectionMatrix * mv;
-        }
-      `,
-      fragmentShader: `
-        varying vec3 vColor;
-        void main(){
-          float d = length(gl_PointCoord - 0.5);
-          if (d > 0.5) discard;
-          float glow = pow(smoothstep(0.5, 0.0, d), 1.5);
-          vec3 col = vColor * glow * 1.4 + vec3(1.0) * smoothstep(0.18, 0.0, d);
-          gl_FragColor = vec4(col, glow);
-        }
-      `,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending
-    });
-    const nodes = new THREE.Points(nodeGeo, nodeMat);
-    nodes.frustumCulled = false;
-    coreGroup.add(nodes);
+    const waveLineMat  = makeWaveLineMat(1.0);
+    const waveLineMatC = makeWaveLineMat(0.38);   // ceiling copy, fainter
+    const waveDotMat   = makeWaveDotMat(1.0);
+    const waveDotMatC  = makeWaveDotMat(0.38);
+    const waveMats = [waveLineMat, waveLineMatC, waveDotMat, waveDotMatC];
 
-    // Core placement (same layout intent as v1)
-    function coreBase() {
-      return window.innerWidth > 1024
-        ? { x: 20, y: 0 }
-        : { x: 0, y: 15 };
+    function makeWaveSheet(lineMat, dotMat) {
+      const g = new THREE.Group();
+      const l = new THREE.LineSegments(waveLineGeo, lineMat);
+      const d = new THREE.Points(waveDotGeo, dotMat);
+      l.frustumCulled = false; d.frustumCulled = false;
+      l.renderOrder = -3;      d.renderOrder = -3;
+      g.add(l, d);
+      return g;
     }
-    const base = coreBase();
-    coreGroup.position.set(base.x, base.y, 0);
-    scene.add(coreGroup);
+    const waveRoot  = new THREE.Group();
+    const waveFloor = makeWaveSheet(waveLineMat, waveDotMat);
+    const waveCeil  = makeWaveSheet(waveLineMatC, waveDotMatC);
+    waveFloor.position.y = -24;
+    waveCeil.position.y  = 27;
+    waveCeil.scale.y     = -1;     // mirror: swoops downward from the ceiling
+    waveRoot.add(waveFloor, waveCeil);
+    scene.add(waveRoot);
 
     /* ==========================================================================
        Interaction state
@@ -973,6 +890,9 @@
       camTX: 0, camTY: 0,
       camX: 0, camY: 0,
       mouseWorld: new THREE.Vector3(9999, 9999, 0),
+      mwS: new THREE.Vector3(9999, 9999, 0),   // smoothed copy used by the shaders
+      pxS: 0,
+      mouseInit: false,
       mouseOnT: 0, mouseOn: 0, lastMove: -1e4,
       // scroll
       scrollT: 0, scroll: 0,
@@ -985,13 +905,12 @@
     const _v = new THREE.Vector3();
     const _dir = new THREE.Vector3();
 
-    function updateMouseWorld() {
-      _v.set(state.pxNDC, state.pyNDC, 0.5).unproject(camera);
+    function ndcToWorld(nx, ny, out) {
+      _v.set(nx, ny, 0.5).unproject(camera);
       _dir.copy(_v).sub(camera.position).normalize();
       const t = (0 - camera.position.z) / _dir.z;
-      if (t > 0) {
-        state.mouseWorld.copy(camera.position).addScaledVector(_dir, t);
-      }
+      if (t > 0) out.copy(camera.position).addScaledVector(_dir, t);
+      return out;
     }
 
     window.addEventListener('pointermove', (e) => {
@@ -1003,14 +922,22 @@
       state.camTY = state.pyNDC * 2.0;
       state.mouseOnT = 1;
       state.lastMove = state.time;
-      updateMouseWorld();
+      ndcToWorld(state.pxNDC, state.pyNDC, state.mouseWorld);
+      if (!state.mouseInit) {
+        // first move: snap the smoothed values so nothing sweeps in from far away
+        state.mouseInit = true;
+        state.mwS.copy(state.mouseWorld);
+        state.pxS = state.pxNDC;
+      }
     }, { passive: true });
 
-    // Click / tap → shockwave from the core
+    // Click / tap -> shockwave rippling out from the exact spot that was clicked
     window.addEventListener('pointerdown', (e) => {
       if (e.target && e.target.closest && e.target.closest('a, button, input, textarea, select, .leaflet-container')) return;
+      const nx = (e.clientX / window.innerWidth) * 2 - 1;
+      const ny = -(e.clientY / window.innerHeight) * 2 + 1;
+      ndcToWorld(nx, ny, partMat.uniforms.uPulseCenter.value);
       partMat.uniforms.uPulseTime.value = state.time;
-      partMat.uniforms.uPulseCenter.value.copy(coreGroup.position);
       state.flash = 1;
     }, { passive: true });
 
@@ -1038,40 +965,19 @@
       swap(partMat, THREE.AdditiveBlending);
       swap(linkMat, THREE.AdditiveBlending);
 
+      // 3D wave field (darker colours + normal blending on light backgrounds)
+      setCol(WU.uColorA, light ? P.cyanL : P.cyan);
+      setCol(WU.uColorB, light ? P.purpleL : P.purple);
+      for (const m of waveMats) swap(m, THREE.AdditiveBlending);
+      waveLineMat.uniforms.uOpacity.value = light ? 0.65 : 1.0;
+      waveDotMat.uniforms.uOpacity.value  = light ? 0.65 : 1.0;
+      waveCeil.visible = !light;
+
       // Stars / nebula
       starMat.uniforms.uDim.value = light ? 0.22 : 1.0;
       swap(starMat, THREE.AdditiveBlending);
       nebula.visible = !light;
 
-      // Core elements — aura hidden in light mode (fresnel rim reads grey on white)
-      setCol(auraMat.uniforms.uColorA, light ? P.cyanL : P.cyan);
-      setCol(auraMat.uniforms.uColorB, light ? P.pinkL : P.pink);
-      auraMat.uniforms.uOpacity.value = light ? 0.0 : 0.9;
-      swap(auraMat, THREE.AdditiveBlending);
-
-      shellMat.uniforms.uOpacity.value = light ? 0.45 : 1.0;
-      setCol(shellMat.uniforms.uColorA, light ? P.cyanL : P.cyan);
-      setCol(shellMat.uniforms.uColorB, light ? P.pinkL : P.pink);
-      swap(shellMat, THREE.AdditiveBlending);
-
-      for (const ring of [ring1, ring2]) {
-        ring.material.uniforms.uOpacity.value = light ? 0.5 : 1.0;
-        setCol(ring.material.uniforms.uColorA, light ? P.cyanL : P.cyan);
-        setCol(ring.material.uniforms.uColorB,
-          ring === ring1 ? (light ? P.pinkL : P.pink) : (light ? P.purpleL : P.purple));
-        swap(ring.material, THREE.AdditiveBlending);
-      }
-
-      setCol(nodeMat.uniforms.uColorA, light ? P.cyanL : P.cyan);
-      setCol(nodeMat.uniforms.uColorB, light ? P.pinkL : P.pink);
-      setCol(nodeMat.uniforms.uColorC, light ? P.purpleL : P.purple);
-      swap(nodeMat, THREE.AdditiveBlending);
-
-      haloMat.opacity = light ? 0.12 : 0.5;
-      haloMat.color.setHex(light ? 0x86cfe3 : 0x88e8ff);
-      haloMat.blending = light ? THREE.NormalBlending : THREE.AdditiveBlending;
-      haloMat.needsUpdate = true;
-      plasmaMat.uniforms.uIntensity.value = light ? 0.95 : 1.15;
       compositeMat.uniforms.uVignette.value = light ? 0.4 : 0.85;
       compositeMat.uniforms.uGrain.value = light ? 0.008 : 0.016;
     }
@@ -1090,7 +996,12 @@
       const pr = renderer.getPixelRatio();
       partMat.uniforms.uPixelRatio.value = pr;
       starMat.uniforms.uPixelRatio.value = pr;
-      nodeMat.uniforms.uPixelRatio.value = pr;
+      WU.uPixelRatio.value = pr;
+      // Wave field: drop the farthest rows first on lower tiers
+      const wRows = Math.max(6, Math.floor(WAVE_ROWS * T.waves));
+      waveLineGeo.setDrawRange(0, wRows * (WAVE_COLS - 1) * 2);
+      const dRows = Math.max(3, Math.floor(dotRowsCount * T.waves));
+      waveDotGeo.setDrawRange(0, dRows * dotsPerRow);
       partGeo.setDrawRange(0, Math.floor(PART_MAX * T.particles));
       starGeo.setDrawRange(0, Math.floor(STAR_MAX * T.stars));
       linkGeo.setDrawRange(0, Math.floor(linkCount * 2 * T.lines) & ~1); // even count
@@ -1115,8 +1026,6 @@
       rtBloomB.setSize(hw, hh);
       compositeMat.uniforms.uResolution.value.set(db.x, db.y);
 
-      const b = coreBase();
-      coreGroup.position.x = b.x;
       nebula.scale.setScalar(Math.max(1, w / 1440));
     }
     window.addEventListener('resize', () => {
@@ -1193,10 +1102,10 @@
       const ms = dt * 1000;
       emaMs = emaMs * 0.95 + ms * 0.05;
       frames++;
-      if (frames >= 90) {
+      if (frames >= 120) {
         if (emaMs > 26 && tier > 0 && state.time - lastChange > 2.5) {
           tier--; lastChange = state.time; applyTier();
-        } else if (emaMs < 13.5 && tier < MAX_TIER && state.time - lastChange > 8) {
+        } else if (emaMs < 13.5 && tier < MAX_TIER && state.time - lastChange > 15) {
           tier++; lastChange = state.time; applyTier();
         }
         frames = 0;
@@ -1207,7 +1116,12 @@
       state.mouseOnT = idle ? 0 : 1;
       state.mouseOn = damp(state.mouseOn, state.mouseOnT, 4, dt);
       partMat.uniforms.uMouseOn.value = state.mouseOn;
-      partMat.uniforms.uMouse.value.copy(state.mouseWorld);
+      // ease the pointer so waves/particles glide instead of snapping to it
+      state.mwS.x = damp(state.mwS.x, state.mouseWorld.x, 9, dt);
+      state.mwS.y = damp(state.mwS.y, state.mouseWorld.y, 9, dt);
+      state.mwS.z = damp(state.mwS.z, state.mouseWorld.z, 9, dt);
+      state.pxS = damp(state.pxS, state.pxNDC, 9, dt);
+      partMat.uniforms.uMouse.value.copy(state.mwS);
 
       state.scroll = damp(state.scroll, scrollTarget, 6, dt);
       state.camX = damp(state.camX, state.camTX, 3.2, dt);
@@ -1225,37 +1139,19 @@
       networkGroup.rotation.y = state.rotY + state.scroll * 0.00025 + state.time * 0.008;
       networkGroup.rotation.x = state.rotX;
 
-      // --- core -------------------------------------------------------------
-      const b = coreBase();
-      coreGroup.position.y = b.y + state.scroll * 0.02;
-      coreGroup.rotation.y = state.time * 0.05 + state.rotY * 0.6;
-      coreGroup.rotation.x = Math.sin(state.time * 0.11) * 0.08 + state.rotX * 0.5;
-
-      plasma.rotation.y = state.time * 0.12;
-      plasma.rotation.x = -state.time * 0.07;
-      shell.rotation.y = -state.time * 0.10;
-      shell.rotation.x = state.time * 0.06;
-
-      ring1Pivot.rotation.y += dt * 0.42;
-      ring1Pivot.rotation.x = 1.15 + Math.sin(state.time * 0.31) * 0.22;
-      ring2Pivot.rotation.y -= dt * 0.30;
-      ring2Pivot.rotation.z = -0.2 + Math.sin(state.time * 0.24) * 0.25;
-
-      halo.scale.setScalar(52 * (1 + state.flash * 0.28));
-      haloMat.opacity = (isLightMode() ? 0.12 : 0.5) * (1 + state.flash * 0.9);
+      // 3D wave field: gentle parallax with the pointer + slower scroll drift
+      waveRoot.rotation.y = state.rotY * 0.9;
+      waveRoot.rotation.x = state.rotX * 0.35;
+      waveRoot.position.y = -state.scroll * 0.006;
+      WU.uMouseXN.value = state.pxS * camera.aspect / 2.8;
 
       // --- uniforms -----------------------------------------------------------
       const T = state.time;
       partMat.uniforms.uTime.value = T;
       linkMat.uniforms.uTime.value = T;
+      WU.uTime.value = T;
       starMat.uniforms.uTime.value = T * 0.6;
       nebulaMat.uniforms.uTime.value = T;
-      plasmaMat.uniforms.uTime.value = T;
-      plasmaMat.uniforms.uFlash.value = state.flash * 0.85;
-      shellMat.uniforms.uTime.value = T;
-      ring1.material.uniforms.uTime.value = T;
-      ring2.material.uniforms.uTime.value = T;
-      nodeMat.uniforms.uTime.value = T;
       compositeMat.uniforms.uTime.value = T;
       compositeMat.uniforms.uBloom.value = (isLightMode() ? 0.55 : 0.9) * (1 + state.flash * 0.35);
       stars.rotation.y = T * 0.004 + state.scroll * 0.00008;
@@ -1285,9 +1181,8 @@
       state.time = 8; // pick a pleasant pose
       partMat.uniforms.uTime.value = state.time;
       linkMat.uniforms.uTime.value = state.time;
+      WU.uTime.value = state.time;
       nebulaMat.uniforms.uTime.value = state.time;
-      plasmaMat.uniforms.uTime.value = state.time;
-      shellMat.uniforms.uTime.value = state.time;
       renderFrame();
       window.addEventListener('resize', () => renderFrame());
     } else {
@@ -1295,7 +1190,7 @@
     }
 
     /* Expose a tiny debug handle (optional) */
-    window.__nexusScene = { scene, camera, renderer, core: coreGroup, setTier: (t) => { tier = Math.max(0, Math.min(MAX_TIER, t)); applyTier(); } };
+    window.__nexusScene = { scene, camera, renderer, setTier: (t) => { tier = Math.max(0, Math.min(MAX_TIER, t)); applyTier(); } };
   }
 
   if (document.readyState === 'loading') {
