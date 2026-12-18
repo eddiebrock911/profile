@@ -135,98 +135,104 @@ function scrollToTop() {
 // Show/hide back to top button visibility is now handled by the Consolidated Scroll Handler.
 
 // ========== Modern Cursor Trail ==========
-if (window.innerWidth > 1024) {
-    const cursor = document.createElement('div');
-    cursor.className = 'custom-cursor';
-    cursor.style.cssText = `
-        position: fixed;
-        width: 40px;
-        height: 40px;
-        border: 2px solid #00f3ff;
-        border-radius: 50%;
-        pointer-events: none;
-        z-index: 10000;
-        transform: translate(-50%, -50%);
-        transition: width 0.3s ease, height 0.3s ease, border-color 0.3s ease;
-        mix-blend-mode: difference;
-    `;
-    document.body.appendChild(cursor);
+const cursorMediaQuery = window.matchMedia('(hover: hover) and (pointer: fine)');
+const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+let removeCursorTrail;
 
-    const cursorDot = document.createElement('div');
-    cursorDot.className = 'cursor-dot';
-    cursorDot.style.cssText = `
-        position: fixed;
-        width: 8px;
-        height: 8px;
-        background: #00f3ff;
-        border-radius: 50%;
-        pointer-events: none;
-        z-index: 10000;
-        transform: translate(-50%, -50%);
-        box-shadow: 0 0 10px #00f3ff;
-        mix-blend-mode: difference;
-    `;
-    document.body.appendChild(cursorDot);
+function initializeCursorTrail() {
+  if (!cursorMediaQuery.matches || removeCursorTrail) return;
 
-    let mouseX = 0;
-    let mouseY = 0;
-    let cursorX = 0;
-    let cursorY = 0;
-    let dotX = 0;
-    let dotY = 0;
+  const cursor = document.createElement('div');
+  cursor.className = 'custom-cursor';
+  cursor.setAttribute('aria-hidden', 'true');
 
-    document.addEventListener('mousemove', (e) => {
-        mouseX = e.clientX;
-        mouseY = e.clientY;
-    });
+  const cursorDot = document.createElement('div');
+  cursorDot.className = 'cursor-dot';
+  cursorDot.setAttribute('aria-hidden', 'true');
 
-    function animateCursor() {
-        // Smooth follow for main cursor
-        cursorX += (mouseX - cursorX) * 0.15;
-        cursorY += (mouseY - cursorY) * 0.15;
-        
-        // Faster follow for dot
-        dotX += (mouseX - dotX) * 0.3;
-        dotY += (mouseY - dotY) * 0.3;
-        
-        cursor.style.left = `${cursorX}px`;
-        cursor.style.top = `${cursorY}px`;
-        
-        cursorDot.style.left = `${dotX}px`;
-        cursorDot.style.top = `${dotY}px`;
-        
-        requestAnimationFrame(animateCursor);
+  document.body.append(cursor, cursorDot);
+
+  const interactiveSelector = 'a, button, input, textarea, select, [role="button"]';
+  let targetX = 0;
+  let targetY = 0;
+  let cursorX = 0;
+  let cursorY = 0;
+  let dotX = 0;
+  let dotY = 0;
+  let hasPointerMoved = false;
+  let animationFrame = 0;
+
+  function handlePointerMove(event) {
+    targetX = event.clientX;
+    targetY = event.clientY;
+
+    if (!hasPointerMoved) {
+      cursorX = dotX = targetX;
+      cursorY = dotY = targetY;
+      cursor.classList.add('is-visible');
+      cursorDot.classList.add('is-visible');
+      hasPointerMoved = true;
     }
+  }
 
-    animateCursor();
+  function handlePointerOver(event) {
+    if (event.target.closest(interactiveSelector)) {
+      cursor.classList.add('is-hovering');
+      cursorDot.classList.add('is-hovering');
+    }
+  }
 
-    // Add hover effects for interactive elements
-    setTimeout(() => {
-        const interactiveElements = document.querySelectorAll('a, button, .nav-link, .skill-card, .info-card, input, textarea');
-        
-        interactiveElements.forEach(el => {
-            el.addEventListener('mouseenter', () => {
-                cursor.style.width = '60px';
-                cursor.style.height = '60px';
-                cursor.style.borderColor = '#00d4ff';
-                cursorDot.style.width = '12px';
-                cursorDot.style.height = '12px';
-                cursorDot.style.background = '#00d4ff';
-                cursorDot.style.boxShadow = '0 0 15px #00d4ff';
-            });
-            
-            el.addEventListener('mouseleave', () => {
-                cursor.style.width = '40px';
-                cursor.style.height = '40px';
-                cursor.style.borderColor = '#00f3ff';
-                cursorDot.style.width = '8px';
-                cursorDot.style.height = '8px';
-                cursorDot.style.background = '#00f3ff';
-                cursorDot.style.boxShadow = '0 0 10px #00f3ff';
-            });
-        });
-    }, 1000);
+  function handlePointerOut(event) {
+    const from = event.target.closest(interactiveSelector);
+    const to = event.relatedTarget instanceof Element
+      ? event.relatedTarget.closest(interactiveSelector)
+      : null;
+
+    if (from && from !== to) {
+      cursor.classList.remove('is-hovering');
+      cursorDot.classList.remove('is-hovering');
+    }
+  }
+
+  function animateCursor() {
+    const easing = reducedMotionQuery.matches ? 1 : 0.16;
+    cursorX += (targetX - cursorX) * easing;
+    cursorY += (targetY - cursorY) * easing;
+    dotX += (targetX - dotX) * Math.min(easing * 2, 1);
+    dotY += (targetY - dotY) * Math.min(easing * 2, 1);
+
+    cursor.style.left = `${cursorX}px`;
+    cursor.style.top = `${cursorY}px`;
+    cursorDot.style.left = `${dotX}px`;
+    cursorDot.style.top = `${dotY}px`;
+
+    animationFrame = requestAnimationFrame(animateCursor);
+  }
+
+  document.addEventListener('pointermove', handlePointerMove);
+  document.addEventListener('pointerover', handlePointerOver);
+  document.addEventListener('pointerout', handlePointerOut);
+  animateCursor();
+
+  removeCursorTrail = () => {
+    cancelAnimationFrame(animationFrame);
+    document.removeEventListener('pointermove', handlePointerMove);
+    document.removeEventListener('pointerover', handlePointerOver);
+    document.removeEventListener('pointerout', handlePointerOut);
+    cursor.remove();
+    cursorDot.remove();
+    removeCursorTrail = undefined;
+  };
 }
+
+cursorMediaQuery.addEventListener('change', (event) => {
+  if (event.matches) {
+    initializeCursorTrail();
+  } else {
+    removeCursorTrail?.();
+  }
+});
+initializeCursorTrail();
 
 
 

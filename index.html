@@ -44,13 +44,9 @@
   <!-- Leaflet Map JS -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   
-  <!-- <script src="js/3d-scene.js" defer></script> -->
+  <script src="js/3d-scene.js" defer></script>
 
-  <canvas id="webgl-canvas"></canvas>
-
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-  <script src="neural-network-lightweight.js"></script>
-
+  
   <script src="script.js" defer></script>
 </head>
 
@@ -68,8 +64,13 @@
   <!-- 3D WebGL Background -->
   <canvas id="webgl-canvas"></canvas>
 
+
   <!-- Navbar -->
-  <nav class="navbar">
+  <nav class="navbar"> 
+    <!-- <div class="logo-profile">AK
+      <img src="C:\Users\Hp\Downloads\boy.png" alt="AK">
+    </div> -->
+
     <div class="logo">Ankit <span>Kumar</span></div>
 
     <!-- Hamburger Menu -->
@@ -97,26 +98,31 @@
         <div class="hero-image-wrapper">
           <div class="tech-ring ring-1"></div>
           <div class="tech-ring ring-2"></div>
-          <img src="image\ankit_gim.png" alt="Ankit Kumar - AI Developer" loading="lazy">
+          <img src="image\ankit_gim.png" alt="Ankit Kumar working on his laptop" fetchpriority="high">
         </div>
       </div>
 
       <!-- Right side: Text -->
       <div class="hero-text">
-        <h1>Hi, I'm <span class="typing"></span></h1>
-        <p class="subtitle">AI | ML Developer | Python Specialist | Built 30+ ML Projects | Building Future with Baby AI
-        </p>
-        <p class="location">📍 From Patna, Bihar | Class BCA Student | Python, ML & DL</p>
+        <h1>Hi, I'm <span class="typing">Ankit Kumar</span></h1>
+        <p class="subtitle">AI Developer <span>|</span> Python Developer <span>|</span> Ml & DL Learning Enthusiast</p>
+        <p class="hero-intro">I love building AI-powered projects, exploring new technologies, and turning creative
+          ideas into real-world solutions.</p>
+        <div class="hero-divider" aria-hidden="true"><span></span></div>
+        <div class="hero-highlights">
+          <p class="location"><i class="fas fa-location-dot" aria-hidden="true"></i> From Patna, Bihar <span>|</span>
+            BCA Student <span>|</span> AI &amp; ML</p>
+          <p><i class="fas fa-rocket" aria-hidden="true"></i> Building the future with code
+            and my dream project, <strong>Baby AI.</strong></p>
+        </div>
         <div class="cta-buttons">
-          <a href="#projects" class="btn primary">View My Projects</a>
-          <a href="https://tickiton.onrender.com" class="btn secondary" target="_blank"><abbr title="Play Tic Tac Toe online game with friends">Play Game</abbr></a>
-          <!-- <a href="image/ankit resume.png" download="Ankit_Kumar_Resume.png" class="btn download-btn">
-            <i class="fas fa-download"></i> Download Resume
-          </a> -->
-          <a href="https://ankitresume.onrender.com" class="btn download-btn" target="_blank"><abbr title="View my resume">View my Resume</abbr></a>
-          <a href="#contact" class="btn primary">Hire Me</a>
-
-          <!-- <a href="https://tickiton.onrender.com" class="btn tertiary" target="_blank">Play Game</a> -->
+          <a href="#projects" class="btn primary"><i class="fas fa-code" aria-hidden="true"></i> View My Projects</a>
+          <a href="https://tickiton.onrender.com/" class="btn secondary" target="_blank" rel="noopener noreferrer">
+            <i class="fas fa-play" aria-hidden="true"></i><abbr title="Play Tic Tac Toe online game with friends">Play Game</abbr></a>
+          <a href="https://ankitresume.onrender.com" class="btn download-btn" target="_blank" rel="noopener noreferrer">
+            <i class="fas fa-file-alt" aria-hidden="true"></i><abbr title="View My Resume">View My Resume</abbr></a>
+          <a href="https://github.com/eddiebrock911" class="btn primary" target="_blank" rel="noopener noreferrer">
+            <i class="fas fa-github" aria-hidden="true"></i><abbr title="View My Github">View My Github</abbr></a>
         </div>
       </div>
     </div>
